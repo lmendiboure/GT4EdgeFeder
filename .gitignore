@@ -2,3 +2,6 @@ plots/**/cpu_usage.pdf
 plots/**/ram_usage.pdf
 plots/**/storage_usage.pdf
 plots/**/boxplot_e2edelay.pdf
+__pycache__/
+config/temp-config.yaml
+agents_data/

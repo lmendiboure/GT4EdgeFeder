@@ -116,7 +116,7 @@ class FederationEnv:
         self.used = {op: [0.0] * len(RESOURCES) for op in self.agents}
         self.work = dict.fromkeys(self.agents, 0.0)     # utilization x time since the last step
         self.running, self.pool, self.outcomes = {}, [], []
-        self.last_round = []
+        self.last_round, self._last_actions = [], {}
         self.totals = dict.fromkeys(self.agents, 0.0)
         # hosted[a][b]: requests of b's customers that a has hosted (public, winners are known)
         self.hosted = {a: dict.fromkeys(self.agents, 0) for a in self.agents}
@@ -133,6 +133,7 @@ class FederationEnv:
         if set(actions) != set(self.agents):
             raise ValueError(f"one action per operator expected, got {sorted(actions)}")
         actions = {op: self._check(op, a) for op, a in actions.items()}
+        decision_epoch = self.epoch
         visible, hidden = self.visible(), self.pool[len(self.visible()):]
         finished = self._elapse(self.cluster.now())     # time may have passed while agents decided
         new, waiting = [], []
@@ -158,6 +159,9 @@ class FederationEnv:
         payoffs = self.payoff(self, new, finished)
         for op, p in payoffs.items():
             self.totals[op] += p
+            self._last_actions[op] = {"epoch": decision_epoch, "bids": len(actions[op].bids),
+                                      "won": [o.request.id for o in new if o.host == op],
+                                      "payoff": round(p, 6)}
         self.work = dict.fromkeys(self.agents, 0.0)
         return self.observe(), payoffs, done, info
 
@@ -188,6 +192,7 @@ class FederationEnv:
             "waiting_total": len(self.pool),
             "last_round": list(self.last_round),
             "hosted_for": {a: dict(row) for a, row in self.hosted.items()},
+            "my_last_action": self._last_actions.get(op),
             "my_total_payoff": round(self.totals[op], 6),
         }
 

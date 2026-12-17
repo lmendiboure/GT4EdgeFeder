@@ -6,7 +6,7 @@ from functions.utils import delete_pods, clean_experiment_files, load_config, re
 from functions.nodes_manager import multi_parameter_cooperative_node_selector, multi_parameter_partial_selfish_node_selector, mono_parameter_partial_selfish_node_selector, run_experimentation
 from functions.warmup import launch_warmup_pods_on_all_nodes
 from multiagent.cluster import KubernetesCluster
-from multiagent.runner import Recorder, add_agent_arguments, add_game_arguments, make_env, run_episode
+from multiagent.runner import Recorder, add_agent_arguments, add_game_arguments, make_env, parse_agents, run_episode
 from multiagent.scenario import ROOT, load_scenario
 import random
 import argparse
@@ -37,7 +37,7 @@ def run_agents(args, config_data, experiment_number, recorder):
         seed = args.seed + experiment_number - 1
         scenario = load_scenario("temp-config", seed=seed, epoch_ms=args.epoch_ms)
     env = make_env(args, KubernetesCluster(config_data))
-    run_episode(env, scenario, args.agents.split(","), recorder, experiment_number, seed, args.shuffle, args.decision_timeout)
+    run_episode(env, scenario, parse_agents(args.agents), recorder, experiment_number, seed, args.shuffle, args.decision_timeout)
 
 
 def run_experiments(args, config_data, recorder=None):
@@ -97,7 +97,6 @@ if __name__ == '__main__':
     parser.add_argument('num_experiments', type=int, help='Number of times to run the experiment')
     parser.add_argument('--solution', default="selfish", choices=SOLUTIONS, help='Centralized solution to run (ignored with --agents)')
     agents = parser.add_argument_group('agents', 'One agent per operator, see multiagent/README.md')
-    agents.add_argument('--agents', help='Policy of all the operators, or one per operator, comma separated (e.g. llm,reciprocal)')
     agents.add_argument('--decision-timeout', type=float, default=30, help='Seconds given to the agents at each epoch; a late operator does not bid')
     agents.add_argument('--seed', type=int, help='Generate a new workload for each experiment (seed, seed + 1...) instead of using the pods dataset')
     add_agent_arguments(agents)
@@ -108,7 +107,7 @@ if __name__ == '__main__':
     config_data = load_config("temp-config.yaml")
 
     if args.agents:
-        with Recorder(args.out, {**vars(args), "config": config_data}) as recorder:
+        with Recorder(args.out, {**vars(args), "agents": parse_agents(args.agents), "config": config_data}) as recorder:
             run_experiments(args, config_data, recorder)
         recorder.report()
     else:

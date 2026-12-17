@@ -10,9 +10,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
+import yaml
+
 from .env import Action, FederationEnv, ServicePayoff, UtilizationPayoff
 from .llm import LLMPolicy, objective_for
-from .policies import make_policy
+from .policies import make_policy, policy_name
 
 
 # ------------------------------------------------------------------- decisions
@@ -103,7 +105,7 @@ class Recorder:
         for op, obs in observations.items():
             action, trace = info["actions"][op], traces[op]
             self.missed += trace["missed"]
-            self.invalid += bool(trace["llm"] and trace["llm"]["error"])
+            self.invalid += bool(isinstance(trace["llm"], dict) and trace["llm"].get("error"))
             self.decisions.write(json.dumps({
                 "episode": episode, "epoch": obs["epoch"], "operator": op, "policy": names[op],
                 "observation": obs,
@@ -151,20 +153,38 @@ class Recorder:
 
 
 def run_episode(env, scenario, specs, recorder, episode=0, seed=0, shuffle=False, timeout_s=None):
-    """Play and record one episode with the policies described by specs (see make_policy)."""
-    names = assign(specs, list(scenario.operators), shuffle, seed)
-    policies = {op: make_policy(name, scenario.operators[op], seed * 1000 + i)
-                for i, (op, name) in enumerate(names.items())}
+    """Play and record one episode with the policies described by specs (see parse_agents)."""
+    specs = assign(specs, list(scenario.operators), shuffle, seed)
+    names = {op: policy_name(spec) for op, spec in specs.items()}
+    policies = {op: make_policy(spec, scenario.operators[op], seed * 1000 + i)
+                for i, (op, spec) in enumerate(specs.items())}
     llms = [p for p in policies.values() if isinstance(p, LLMPolicy)]
     for policy in llms:
-        policy.objective = objective_for(env.payoff)
+        policy.objective = policy.objective or objective_for(env.payoff)
     result = play(env, scenario, policies, lambda *step: recorder.step(episode, names, *step),
                   timeout_s, parallel=bool(llms))
     recorder.episode(episode, names, env, *result)
 
 
+def parse_agents(text):
+    """Value of --agents: policies separated by commas, or a YAML file {operator: policy}."""
+    if not text.endswith((".yaml", ".yml")):
+        return text.split(",")
+    agents = yaml.safe_load(Path(text).read_text())
+    if not isinstance(agents, dict):
+        raise SystemExit(f"{text}: one 'operator: policy' entry per operator expected")
+    return agents
+
+
 def assign(specs, operators, shuffle=False, seed=0):
-    """{operator: policy name}: one for all, one per operator, or drawn at random (shuffle)."""
+    """{operator: policy}: as in the agents file, one for all, one per operator, or drawn at
+    random (shuffle)."""
+    if isinstance(specs, dict):
+        if shuffle:
+            raise SystemExit("--shuffle needs a list of policies, not an agents file")
+        if set(specs) != set(operators):
+            raise SystemExit(f"the agents file describes {sorted(specs)}, the operators are {operators}")
+        return {op: specs[op] for op in operators}
     if shuffle:
         rng = random.Random(seed)
         return {op: rng.choice(specs) for op in operators}
@@ -189,7 +209,10 @@ def add_game_arguments(parser):
     parser.add_argument("--epoch-ms", type=int, help="time between two decisions (default: YAML)")
 
 
-def add_agent_arguments(parser):
+def add_agent_arguments(parser, default=None):
+    parser.add_argument("--agents", default=default,
+                        help="policy of all the operators, one per operator separated by commas "
+                             "(e.g. llm,reciprocal), or a YAML file")
     parser.add_argument("--shuffle", action="store_true",
                         help="draw the policy of each operator at every episode")
     parser.add_argument("--out", default="agents_data", help="folder of the recorded data")

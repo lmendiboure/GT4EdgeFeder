@@ -24,6 +24,20 @@ Time keeps running while the agents think: requests arrive, pods complete. The o
 in parallel and, as in the protocol of the paper, the bids of an operator that does not answer in
 time are ignored (`--decision-timeout`, 30 s by default).
 
+### Calibrating the delays
+
+Operators bid with the `average-processing-delay` of the YAML, which depends on the machine. Measure
+them once on yours, then use the corrected configuration:
+
+```bash
+python3 main.py 1 --agents cooperative --out data_coop
+python3 -m multiagent.calibrate data_coop --out config/config-4-calibrated.yaml
+cp config/config-4-calibrated.yaml config/temp-config.yaml      # or ./start-minikube.sh 4-calibrated
+```
+
+One factor per application and class is applied to all the operators, which keeps the differences
+between them. `--per-operator` measures each node separately, with fewer samples for each delay.
+
 ## Preparing agents off-line
 
 An experiment takes a minute or more on the testbed. `multiagent.generate` plays the same game, with the
@@ -52,7 +66,7 @@ while the agents decide.
   the bidders that still have room. A request nobody hosts waits, and expires once it can no
   longer finish within 40 s, the satisfaction threshold of `plots/satisfaction_rate_plot.py`.
 - **Information**: an operator sees the pool, its own resources, and who hosted what so far.
-  It never sees the load of its peers.
+  It never sees the load of its peers. It also gets the result of its own last action.
 - **Payoff**, at each epoch:
   - `utilization` (default, the payoff of the paper): own mean CPU/RAM/storage utilization;
   - `service` (**not in the paper**): `value` per own request served on time (settled when its
@@ -88,8 +102,21 @@ federation, operators = play(FederationEnv(ServicePayoff(price=0.2)), scenario, 
 ```
 
 On the testbed, the same code with `FederationEnv(..., cluster=KubernetesCluster(config))`, where
-`config` is the content of `temp-config.yaml`. To use an agent from `main.py --agents`, add a name
-for it in `make_policy` (`policies.py`).
+`config` is the content of `temp-config.yaml`.
+
+`main.py` and `generate` load an agent from any Python file with `module:name`, a function or a
+class: `--agents my_agents:my_agent,cooperative,cooperative,cooperative`. If it sets `self.last` to a
+dict at each call, that dict is recorded with the decision, in the `llm` field.
+
+To give options to the agents, use a YAML file, `--agents agents.yaml`, with one entry per operator:
+
+```yaml
+minikube:     {policy: llm, model: model-a, url: "http://localhost:8000/v1"}
+minikube-m02: {policy: llm, model: model-b, url: "https://provider.example/v1", key_env: PROVIDER_KEY,
+               memory: 10, temperature: null, objective: "maximize the satisfaction of all the customers."}
+minikube-m03: {policy: "my_agents:MyAgent", any_option: 3}
+minikube-m04: reciprocal
+```
 
 For RL, use `env.reset(scenario)` and `env.step({operator: Action})`, which returns
 `observations, payoffs, done, info`.
@@ -110,6 +137,12 @@ python3 main.py 1 --agents llm,reciprocal,reciprocal,reciprocal \
 
 Keep `--max-pool` and `--epoch-ms` for LLMs: on `config-4` they cut the average prompt from about
 15,500 to 5,400 characters and the calls per episode from about 385 to 105 if all operators are LLMs.
+
+Options of `llm` in an agents file: `model`, `url`, `key_env` (name of the variable holding the key:
+never write a key in the file), `temperature` (`null` if the model refuses it), `timeout`, `retries`
+(after a rate limit or a server error), `objective` (replaces the one derived from `--payoff`) and
+`memory` (number of its own past decisions, with their results, the model is reminded of; 5 by
+default, 0 for none). The operators cannot send messages to each other.
 
 To use another client or an agent framework, pass your own function: `LLMPolicy(complete=prompt_to_text)`.
 An answer that cannot be parsed is played as a truthful bid and flagged in `llm.error`, an answer
@@ -148,6 +181,8 @@ origin operator has priority on its requests).
 
 - An operator bids the `average-processing-delay` of the YAML, not a live estimate. `requests.csv`
   gives both (`predicted_ms`, `actual_ms`).
+- An operator fully controls what it hosts, not where its own requests go: a peer that announces
+  a lower delay takes them. It can keep them by announcing less, or with `--rule origin_first`.
 - A request that can no longer finish within 40 s expires. The centralized solutions never drop one.
 - The centralized solutions remove requests from the list they iterate on, so the request following
   each placement waits one more epoch, and their sort by priority is not used. The agents examine

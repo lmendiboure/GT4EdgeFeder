@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 
-from .runner import Recorder, add_agent_arguments, add_game_arguments, make_env, run_episode
+from .runner import Recorder, add_agent_arguments, add_game_arguments, make_env, parse_agents, run_episode
 from .scenario import WORKLOAD_MODES, load_scenario
 
 
@@ -22,9 +22,7 @@ def add_workload_arguments(parser, config):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--agents", default="cooperative",
-                        help="one policy for all the operators, or one per operator, comma separated")
-    add_agent_arguments(parser)
+    add_agent_arguments(parser, "cooperative")
     add_workload_arguments(parser, "config-4")
     add_game_arguments(parser)
     parser.add_argument("--episodes", type=int, default=10)
@@ -34,12 +32,12 @@ def main(argv=None):
     if args.dataset and args.episodes != 1:
         parser.error("--dataset replays a fixed workload: use --episodes 1")
 
-    env = make_env(args)
-    with Recorder(args.out, vars(args)) as recorder:
+    env, agents = make_env(args), parse_agents(args.agents)
+    with Recorder(args.out, {**vars(args), "agents": agents}) as recorder:
         for k in range(args.episodes):
             seed = args.seed + k
             scenario = load_scenario(args.config, seed, args.mode, args.load, args.dataset, args.epoch_ms)
-            run_episode(env, scenario, args.agents.split(","), recorder, k, seed, args.shuffle)
+            run_episode(env, scenario, agents, recorder, k, seed, args.shuffle)
     recorder.report()
 
 

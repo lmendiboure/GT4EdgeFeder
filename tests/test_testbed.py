@@ -85,6 +85,22 @@ def test_agents_on_the_testbed(testbed):
     assert {n["node_name"] for n in nodes} == {"minikube", "minikube-m02"}
 
 
+def test_calibrated_configuration_can_be_used(testbed):
+    """The fake pods last 0.32 s, far from the 5 to 8 s of the YAML."""
+    assert testbed("1", "--agents", "cooperative").returncode == 0
+    result = subprocess.run([sys.executable, "-m", "multiagent.calibrate", "agents_data", "--min-samples", "1",
+                             "--out", "config/temp-config.yaml"], cwd=testbed.path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    config = yaml.safe_load((testbed.path / "config" / "temp-config.yaml").read_text())
+    used = {(r["app"], r["qos"][:2]) for r in csv.DictReader(open(testbed.path / "agents_data" / "requests.csv"))}
+    delays = [entry[qos] for node in config["nodes_config"] for entry in node["average-processing-delay"]
+              for qos in ("gu", "bu", "be") if (entry["pod-name"], qos) in used]
+    assert delays and all(250 < d < 600 for d in delays)
+    assert testbed("1", "--agents", "cooperative").returncode == 0
+    for r in csv.DictReader(open(testbed.path / "agents_data" / "requests.csv")):
+        assert abs(int(r["predicted_ms"]) - int(r["actual_ms"])) < 250
+
+
 def test_failed_pods_are_reported(testbed):
     result = testbed("1", "--agents", "cooperative", FAKE_K8S_FAIL="julius")
     assert result.returncode == 0, result.stderr
