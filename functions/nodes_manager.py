@@ -146,7 +146,7 @@ def custom_sort_key(item):
 # Function to run experimentation based on a predetermined set of pods
 def run_experimentation(node_selection_func,stop_event):
 
-    config_data = load_config("config.yaml")
+    config_data = load_config("temp-config.yaml")
     
     current_time= 0
     game_interval = config_data["game_interval"]
@@ -167,6 +167,7 @@ def run_experimentation(node_selection_func,stop_event):
         # Wait for a game interval
         time.sleep(config_data["game_interval"])
 	# Add pods corresponding to the current time slot
+        new_pods=[]
         if (current_time<=config_data["expe_duration"]):
             new_pods=get_interval_pods_lists(config_data, current_time, current_time+game_interval)
             # Sort new pods list by priority
