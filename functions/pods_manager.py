@@ -99,7 +99,7 @@ def generate_resources(pod_config):
         }    
         
         
-def get_pod_spec(config_data,running_node, pod_config,arrival_time):
+def get_pod_spec(config_data,running_node, pod_config,arrival_time,queuing_delay=None,waiting_number=None):
     """
     Generate the specification for the pod.
 
@@ -146,6 +146,10 @@ def get_pod_spec(config_data,running_node, pod_config,arrival_time):
             ]
         }
     }
+    # Time spent waiting for a decision (ms) and number of requests waiting at that moment
+    if queuing_delay is not None:
+        spec["metadata"]["annotations"]["queuing_delay"] = str(queuing_delay)
+        spec["metadata"]["annotations"]["waiting_number"] = str(waiting_number)
     # Add priority class to pod spec
     #if priority_class:
     #    spec['spec']['priorityClassName'] = priority_class
@@ -153,9 +157,9 @@ def get_pod_spec(config_data,running_node, pod_config,arrival_time):
     return spec    
 
 # Function to launch a pod based on its specifications 
-def launch_pod(config_data,running_node, pod_config, api_instance,arrival_time):
+def launch_pod(config_data,running_node, pod_config, api_instance,arrival_time,queuing_delay=None,waiting_number=None):
     # Define pod specification
-    pod_manifest = get_pod_spec(config_data,running_node, pod_config,arrival_time)
+    pod_manifest = get_pod_spec(config_data,running_node, pod_config,arrival_time,queuing_delay,waiting_number)
     
     # Create the pod
     api_instance.create_namespaced_pod(namespace=pod_config["namespace"], body=pod_manifest)

@@ -139,7 +139,7 @@ def clean_experiment_files():
     
     # Empty Files  
     clean_csv(results_file_pods)
-    data=["timestamp", "pod_name", "status", "initial_node", "running_node", "ran_delay", "inter_node_delay","e2eDelay","queuing_delay","waiting_number"]
+    data=["timestamp", "pod_name", "status", "running_node", "initial_node", "ran_delay", "inter_node_delay","e2eDelay","queuing_delay","waiting_number"]
     write_to_csv(results_file_pods, data)
     clean_csv(results_file_nodes)
     data=["timestamp", "node_name", "CPU", "RAM", "storage"]

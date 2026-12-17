@@ -1,6 +1,7 @@
 import time
 import sys
 from kubernetes import client, config, watch
+from urllib3.exceptions import HTTPError
 from datetime import datetime
 from functions.utils import load_config, convert_memory_usage_to_megabytes, parse_memory_string, write_to_csv, compute_pods_number, get_available_nodes, get_node_resources_infos
 import random
@@ -8,84 +9,73 @@ import threading
 from datetime import datetime
 
 
+def stream_finished_pods(api_instance, namespace, stop_event):
+    """
+    Watch the pods of the experiment and yield each of them once, when it has succeeded or failed.
+    Kubernetes sends several events for a completed pod: only the first one counts.
+    """
+    finished = set()
+    while not stop_event.is_set():
+        try:
+            # The API server closes watches regularly: reconnecting lists all the pods again, so nothing is missed
+            for event in watch.Watch().stream(api_instance.list_namespaced_pod, namespace=namespace, timeout_seconds=60):
+                if stop_event.is_set():
+                    return
+                pod = event['object']
+                # Pods without this annotation do not belong to the experiment (warm up)
+                if 'arrival_time' not in (pod.metadata.annotations or {}) or pod.metadata.uid in finished:
+                    continue
+                if event['type'] != "DELETED":
+                    print(f"Pod {pod.metadata.name} is now {pod.status.phase} on node {pod.spec.node_name}.")
+                if pod.status.phase in ("Succeeded", "Failed"):
+                    finished.add(pod.metadata.uid)
+                    yield pod
+        except client.ApiException as e:
+            if e.status != 410:  # 410: the watch is too old, start a new one
+                raise
+        except HTTPError:  # Connection lost
+            time.sleep(1)
+
+
+def record_finished_pod(results_file_pods, pod):
+    """
+    Add a completed pod to the results file. E2E delay: from the arrival of the request to the completion of the pod.
+    """
+    now = datetime.now()
+    infos = pod.metadata.annotations
+    elapsed_time = ""
+    if pod.status.phase == "Succeeded":
+        elapsed_time = int((now - datetime.fromisoformat(infos['arrival_time'])).total_seconds() * 1000)  # Convert to milliseconds
+    write_to_csv(results_file_pods, [now.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3], pod.metadata.name, pod.status.phase,
+                                     pod.spec.node_name, infos['initial_node'], infos['transmission_delay'], infos['inter_node_delay'],
+                                     elapsed_time, infos.get('queuing_delay', ""), infos.get('waiting_number', "")])
+
+
 def watch_pods(stop_event):
     """
-    Watch pods in a specified namespace and log their phase transitions to a CSV file. Sends a "Stop Experiment" event when all pods have been processed (ie. number of pods completed is equal to the number of pods in the experiment file.
+    Log the completed pods to a CSV file. Sends a "Stop Experiment" event when all pods have been processed (ie. number of pods completed is equal to the number of pods in the experiment file).
     """
-    try: 
-
-        # Load configuration data from the YAML file
+    try:
         config_data = load_config("temp-config.yaml")
-        # Get the namespace from the configuration data
-        namespace = config_data['namespace']
-        
-        expe_pods_number = compute_pods_number(config_data["pods_dataset_file"])
-        
-        processed_pods_number = 0
-        
-        # Get the results file for pods from the configuration data, default to 'data.csv'
         results_file_pods = config_data.get('results_file_pods', 'data.csv')
-         	
-        # Load Kubernetes configuration from default location
-        config.load_kube_config()
+        expe_pods_number = compute_pods_number(config_data["pods_dataset_file"])
+        processed_pods_number = 0
 
-        # Create a client to interact with the Kubernetes API
+        config.load_kube_config()
         api_instance = client.CoreV1Api()
 
-        # Initialize a watch stream
-        w = watch.Watch()
+        for pod in stream_finished_pods(api_instance, config_data['namespace'], stop_event):
+            record_finished_pod(results_file_pods, pod)
+            processed_pods_number += 1
+            if processed_pods_number == expe_pods_number:
+                break
 
-        # Iterate over events in the watch stream
-        for event in w.stream(api_instance.list_namespaced_pod, namespace=namespace):
-            # Extract pod name and phase from the event
-            pod_name = event['object'].metadata.name
-            pod_phase = event['object'].status.phase
-            running_node = event['object'].spec.node_name  # Get the node name
-            transmission_delay = event['object'].metadata.annotations['transmission_delay']
-            initial_node = event['object'].metadata.annotations['initial_node']
-            inter_node_delay = event['object'].metadata.annotations['inter_node_delay']
-        
-            arrival_time = event['object'].metadata.annotations['arrival_time']
-            
-            # Get current timestamp with milliseconds
-            timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-
-            # Check the phase of the pod and take appropriate action
-            if pod_phase == "Pending":
-                print(f"Pod {pod_name} is now Pending.")
-                #write_to_csv(results_file_pods, [timestamp, pod_name, "Pending", running_node, initial_node, transmission_delay, inter_node_delay,""])
-
-            elif pod_phase == "Running":
-                # Write timestamp, pod name, and phase to the CSV file
-                print(f"Pod {pod_name} is now Running on Node {running_node}. Transmission delay is equal to {transmission_delay}. Inter node delay is equal to {inter_node_delay}")
-                #write_to_csv(results_file_pods, [timestamp, pod_name, "Running", running_node, initial_node, transmission_delay, inter_node_delay,""])
-		
-            elif pod_phase == "Succeeded":
-                print(f"Pod {pod_name} is now Completed.")
-                # Write timestamp, pod name, and phase to the CSV file
-                current_timestamp = datetime.now().isoformat()
-                # Value specifically used for succeeded status: E2E time
-                elapsed_time = int((datetime.fromisoformat(current_timestamp) - datetime.fromisoformat(arrival_time)).total_seconds() * 1000)  # Convert to milliseconds
-                write_to_csv(results_file_pods, [timestamp, pod_name, "Succeeded", running_node, initial_node, transmission_delay, inter_node_delay,elapsed_time])
-                processed_pods_number+=1
-                if processed_pods_number==expe_pods_number:
-                    processed_pods_number = 0
-                    stop_event.set()
-                    break
-            # So far only get the info for failed pods.         
-            elif pod_phase == "Failed": 
-                print(f"Pod {pod_name} has Failed.")
-                write_to_csv(results_file_pods, [timestamp, pod_name, "Failed", running_node, initial_node, transmission_delay, inter_node_delay,""])
-                processed_pods_number+=1
-                if processed_pods_number==expe_pods_number:
-                    processed_pods_number = 0
-                    stop_event.set()
-                    break
-    
     except Exception as e:
         # Handle any exceptions and print error message
         print(f"Error watching pods:", e)
 
+    finally:
+        stop_event.set()
 
 
 def warmup_watcher():
