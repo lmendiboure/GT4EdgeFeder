@@ -89,8 +89,10 @@ def warmup_watcher():
         # Get the namespace from the configuration data
         namespace = config_data['namespace']
                 
-        processed_pods_number = 0
-         	
+        # Kubernetes sends several events for a completed pod, and the pods of the previous
+        # experiment may still be terminating: count each warm up pod once
+        completed_pods = set()
+
         # Load Kubernetes configuration from default location
         config.load_kube_config()
         
@@ -109,12 +111,14 @@ def warmup_watcher():
             # Extract pod name and phase from the event
             pod_name = event['object'].metadata.name
             pod_phase = event['object'].status.phase
-            running_node = event['object'].spec.node_name  
-            
+            running_node = event['object'].spec.node_name
+            if not pod_name.startswith("warmup-pod-") or pod_name in completed_pods:
+                continue
+
             if pod_phase == "Succeeded":
                 print(f"Pod {pod_name} is now Completed on node {running_node}.")
-                processed_pods_number+=1
-                if processed_pods_number==pods_number:
+                completed_pods.add(pod_name)
+                if len(completed_pods)==pods_number:
                     break
             
             # So far only get the info for failed pods.         

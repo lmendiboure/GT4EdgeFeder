@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -148,6 +149,26 @@ def test_errors_of_agents_and_lost_pods_surface(tmp_path, monkeypatch):
     with pytest.raises(TimeoutError, match="still running"):
         play(FederationEnv(cluster=KubernetesCluster(config, stall_s=1)), scenario,
              {op: Cooperative() for op in scenario.operators})
+
+
+def test_warmup_waits_for_the_warmup_pod_of_every_node(monkeypatch):
+    """Each completed pod sends several events, and the pods of the previous experiment may still
+    be terminating: neither must end the warm up before every node has run its pod."""
+    from kubernetes import client
+    from functions import watcher
+    from functions.warmup import create_pod, get_pod_template
+    monkeypatch.setattr(watcher, "load_config", lambda name: {"namespace": "expe"})
+    api = client.CoreV1Api()
+    api.create_namespaced_pod("expe", {"metadata": {"name": "aeneas-pod-gu-1"}, "spec": {"nodeName": "minikube"}})
+    time.sleep(0.5)
+    api.delete_namespaced_pod("aeneas-pod-gu-1", "expe")      # previous experiment, terminating
+    done = threading.Event()
+    threading.Thread(target=lambda: (watcher.warmup_watcher(), done.set()), daemon=True).start()
+    for node in ("minikube", "minikube-m02"):
+        assert not done.is_set()
+        create_pod(api, "expe", node, get_pod_template())
+        time.sleep(0.6)     # both "Succeeded" events of this pod are sent
+    assert done.wait(5)
 
 
 @pytest.fixture(autouse=True)
